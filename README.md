@@ -1,5 +1,7 @@
 # Catalog: offline product catalogue for sales agents
 
+[![CI](https://github.com/Alex1Senpai/Catalog-Project/actions/workflows/ci.yml/badge.svg)](https://github.com/Alex1Senpai/Catalog-Project/actions/workflows/ci.yml)
+
 A Windows admin app with an embedded API server, plus an Android app for agents in the field. Agents browse the catalogue, put together an estimate for equipment and installation work, and export it to Excel. Once the catalogue is synced, the phone needs no network at all.
 
 It was built for a CCTV equipment dealer whose agents prepare installation and commissioning estimates on site, where the internet connection is often unreliable.
