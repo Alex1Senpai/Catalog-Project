@@ -3,6 +3,7 @@ import os
 import logging
 import uuid
 import hashlib
+import secrets
 from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
@@ -20,20 +21,23 @@ from enum import Enum as PyEnum
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Constants and paths
-SERVER_DIR = r"C:\serverShiDari"
+# Constants and paths. The data folder can be moved with CATALOG_DATA_DIR
+# (the desktop app reads the same variable in plugins/network.py).
+SERVER_DIR = os.environ.get("CATALOG_DATA_DIR", r"C:\serverShiDari")
 IMGS_DIR = os.path.join(SERVER_DIR, "Imgs")
+CONTRACTS_DIR = os.path.join(SERVER_DIR, "history")
 CONFIG_PATH = os.path.join(SERVER_DIR, "db.json")
 DEFAULT_DB_PATH = os.path.join(SERVER_DIR, "back.db")
 DEFAULT_IMAGE_PATH = os.path.join(os.path.dirname(__file__), "default.jpg")
+ADMIN_PASSWORD_FILE = os.path.join(SERVER_DIR, "initial_admin_password.txt")
 
 app = FastAPI()
 
-# Настройки CORS
+# Clients are the desktop app and the phones, not browsers; no cookies are used.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -41,10 +45,27 @@ app.add_middleware(
 os.makedirs(SERVER_DIR, exist_ok=True)
 os.makedirs(IMGS_DIR, exist_ok=True)
 
+
+def resolve_db_path() -> str:
+    """The DB file picked in the desktop app (db.json), or the default one."""
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            chosen = json.load(f).get("db_file_path")
+    except (FileNotFoundError, json.JSONDecodeError):
+        chosen = None
+    if chosen and os.path.exists(chosen):
+        return os.path.abspath(chosen)
+    if chosen:
+        logger.warning(f"DB file {chosen} from {CONFIG_PATH} not found. Using default path.")
+    return os.path.abspath(DEFAULT_DB_PATH)
+
+
 # Database configuration
 Base = declarative_base()
 
-engine = create_engine(f"sqlite:///{os.path.abspath(DEFAULT_DB_PATH)}", connect_args={"check_same_thread": False})
+# The same file is served to phones by /download_db, so everything uses DB_PATH.
+DB_PATH = resolve_db_path()
+engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine) 
 
 # Security
@@ -196,28 +217,61 @@ class ItemUpdate(BaseModel):
     image_id: Optional[str] = None
 
 # Utility functions
-def get_db_path():
-    try:
-        with open(CONFIG_PATH, "r") as f:
-            return f"sqlite:///{os.path.abspath(json.load(f).get('db_file_path', DEFAULT_DB_PATH))}"
-    except FileNotFoundError:
-        logger.warning(f"Config file {CONFIG_PATH} not found. Using default path.")
-        return f"sqlite:///{os.path.abspath(DEFAULT_DB_PATH)}"
-
 def init_db():
-    if not os.path.exists(DEFAULT_DB_PATH):
-        try:
-            Base.metadata.create_all(bind=engine)
-            logger.info("Database initialized with nested categories support")
-        except Exception as e:
-            logger.error(f"Error initializing database: {e}")
-            raise
-    else:
-        logger.info("Database already exists")
+    """Creates missing tables and, on the first start, the admin account."""
+    try:
+        Base.metadata.create_all(bind=engine)  # no-op for tables that already exist
+    except Exception as e:
+        logger.error(f"Error initializing database: {e}")
+        raise
+    with SessionLocal() as db:
+        ensure_admin_account(db)
+
+def ensure_admin_account(db: Session) -> None:
+    """Creates the 'admin' user if it does not exist.
+
+    There is no default password in the code: it comes from CATALOG_ADMIN_PASSWORD
+    or is generated and written to ADMIN_PASSWORD_FILE for the first login.
+    """
+    if get_user_by_username(db, "admin"):
+        return
+
+    role = db.query(Role).filter(Role.name == "admin").first()
+    if not role:
+        role = Role(name="admin")
+        db.add(role)
+        db.flush()
+
+    password = os.environ.get("CATALOG_ADMIN_PASSWORD")
+    generated = not password
+    if generated:
+        password = secrets.token_urlsafe(12)
+        with open(ADMIN_PASSWORD_FILE, "w", encoding="utf-8") as f:
+            f.write(password + "\n")
+
+    db.add(User(username="admin", password=pwd_context.hash(password), full_name="Administrator", role_id=role.id))
+    db.commit()
+    if generated:
+        logger.warning(f"Created user 'admin'. Initial password is in {ADMIN_PASSWORD_FILE}: change it, then delete the file.")
 
 def save_db_path(db_path: str):
     with open(CONFIG_PATH, "w") as f:
         json.dump({"db_file_path": db_path}, f)
+
+def safe_filename(name: Optional[str]) -> str:
+    """Drops any directory part, so a client cannot read or write outside our folders."""
+    base = os.path.basename((name or "").replace("\\", "/"))
+    if base in ("", ".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid file name")
+    return base
+
+def file_md5(path: str) -> str:
+    """Change detector for phone sync (not a security measure). Reads in chunks."""
+    digest = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 def save_image(image_file: UploadFile) -> str:
     image_id = str(uuid.uuid4())
@@ -330,13 +384,6 @@ def update_user(user_id: int, user: UserUpdate, db: Session = Depends(get_db)):
     if not db_user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    current_data = {
-        "id": db_user.id,
-        "username": db_user.username,
-        "full_name": db_user.full_name,
-        "role": get_role_by_id(db, db_user.role_id).name if db_user.role_id else None
-    }
-
     update_data = user.model_dump(exclude_unset=True)
 
     if "username" in update_data:
@@ -403,8 +450,6 @@ def update_role(role_id: int, role: RoleUpdate, db: Session = Depends(get_db)):
     db_role = db.query(Role).filter(Role.id == role_id).first()
     if not db_role:
         raise HTTPException(status_code=404, detail="Role not found")
-
-    current_data = RoleResponse.from_orm(db_role)
 
     if role.name != db_role.name:
         existing_role = db.query(Role).filter(Role.name == role.name).first()
@@ -600,10 +645,6 @@ def update_category(category_id: int, category: CategoryUpdate, db: Session = De
     # Валидация tab
     if "tab" in update_data and update_data["tab"] < 0:
         raise HTTPException(status_code=400, detail="tab must be positive number")
-    
-    # Валидация tab
-    if "tab" in update_data and update_data["tab"] < 0:
-        raise HTTPException(status_code=400, detail="tab must be positive number")
 
     if "name" in update_data:
         existing_category = db.query(Category).filter(
@@ -750,7 +791,7 @@ def upload_image(image: UploadFile = File(...)):
 
 @app.get("/imgs/{image_id}")
 def get_image(image_id: str):
-    image_path = os.path.join(IMGS_DIR, f"{image_id}.jpg")
+    image_path = os.path.join(IMGS_DIR, f"{safe_filename(image_id)}.jpg")
 
     if not os.path.exists(image_path):
         if os.path.exists(DEFAULT_IMAGE_PATH):
@@ -774,39 +815,45 @@ def list_imgs():
 
 @app.get("/download_img/{image_id}")
 def download_img(image_id: str):
-    img_path = os.path.join(IMGS_DIR, image_id)
+    img_path = os.path.join(IMGS_DIR, safe_filename(image_id))
     if not os.path.exists(img_path):
         if os.path.exists(DEFAULT_IMAGE_PATH):
             return FileResponse(DEFAULT_IMAGE_PATH)
         raise HTTPException(status_code=404, detail="Image not found")
     return FileResponse(img_path)
 
+#################################Phone sync##############################################
+# Phones poll /db_hash; when it differs from the last synced value they fetch the whole
+# SQLite file and the images, then work offline (catalogue, login, estimates).
+
 @app.get("/download_db")
 def download_db():
-    if not os.path.exists(DEFAULT_DB_PATH):
-        raise HTTPException(status_code=404, detail="Файл back.db не найден")
-    return FileResponse(DEFAULT_DB_PATH, filename="back.db")
+    if not os.path.exists(DB_PATH):
+        raise HTTPException(status_code=404, detail="Файл базы данных не найден")
+    return FileResponse(DB_PATH, filename="back.db")
 
 @app.get("/db_hash")
 def get_db_hash():
-    with open(DEFAULT_DB_PATH, "rb") as f:
-        return hashlib.md5(f.read()).hexdigest()
-    
+    if not os.path.exists(DB_PATH):
+        raise HTTPException(status_code=404, detail="Файл базы данных не найден")
+    return file_md5(DB_PATH)
+
 @app.post("/upload_contract")
 async def upload_contract(file: UploadFile = File(...)):
-    contracts_dir = os.path.join(SERVER_DIR, "history")
-    os.makedirs(contracts_dir, exist_ok=True)
-    
-    # Сохраняем файл с оригинальным именем
-    file_path = os.path.join(contracts_dir, file.filename)
-    
+    os.makedirs(CONTRACTS_DIR, exist_ok=True)
+
+    # Имя файла приходит от клиента: оставляем только само имя, без пути
+    filename = safe_filename(file.filename)
+    file_path = os.path.join(CONTRACTS_DIR, filename)
+
     try:
         with open(file_path, "wb") as buffer:
             content = await file.read()
             buffer.write(content)
-        return {"status": "success", "filename": file.filename}
-    except Exception as e:
-        return {"status": "error", "detail": str(e)}
+    except OSError as e:
+        logger.error(f"Could not save contract {filename}: {e}")
+        raise HTTPException(status_code=500, detail="Could not save file")
+    return {"status": "success", "filename": filename}
     
 if __name__ == "__main__":
     Base.metadata.create_all(bind=engine)

@@ -4,11 +4,11 @@ import os
 from functools import lru_cache
 from contextlib import contextmanager
 from datetime import datetime
-from plugins.network import API_URL
+from plugins.network import API_URL, DATA_DIR
 
 class TovariPage:
     IMAGES_BASE_URL = f"{API_URL}/imgs"
-    IMAGES_DIR = r"C:\\serverShiDari\\Imgs"
+    IMAGES_DIR = os.path.join(DATA_DIR, "Imgs")
     
     def __init__(self, page: ft.Page):
         self.page = page

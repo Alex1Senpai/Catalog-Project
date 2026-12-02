@@ -1,11 +1,11 @@
 [project]
 name = "catalog"
 version = "3.9.3"
-description = ""
+description = "Offline product catalogue and estimate builder for sales agents"
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [
-    { name = "ShiDari", email = "m2016S.T.M@gmail.com" }
+    { name = "ShiDari" }
 ]
 dependencies = [
   "flet",

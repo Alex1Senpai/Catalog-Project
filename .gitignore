@@ -89,3 +89,4 @@ venv.bak/
 # Other
 *.db
 *.log
+initial_admin_password.txt

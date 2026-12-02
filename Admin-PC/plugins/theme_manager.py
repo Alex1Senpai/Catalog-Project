@@ -2,9 +2,9 @@
 import flet as ft
 import json
 import os
+from plugins.network import DATA_DIR
 
-# Путь к папке serverShiDari
-SERVER_DIR = r"C:\serverShiDari"
+SERVER_DIR = DATA_DIR
 os.makedirs(SERVER_DIR, exist_ok=True)  # Создаем папку, если её нет
 
 # Путь к файлу настроек

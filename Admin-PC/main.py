@@ -5,10 +5,10 @@ import requests
 import os
 import json
 import uvicorn
-from backend.server import app, engine, init_db, Base
+from backend.server import app, engine, init_db, Base, ADMIN_PASSWORD_FILE
 import asyncio
 from plugins.apply_theme import apply_themes
-from plugins.network import API_URL
+from plugins.network import API_URL, DATA_DIR
 from urllib.parse import urlparse
 
 # Получаем путь к текущей директории, где находится этот скрипт
@@ -54,19 +54,7 @@ def login(page: ft.Page):
             )
             return
 
-        # Проверка на вход с логином и паролем "admin"
-        if user_login.current.value == "admin" and user_pass.current.value == "admin":
-            page.current_password = "admin"
-            page.open(
-                ft.SnackBar(
-                    content=ft.Text("Успешный вход как администратор!"),
-                    bgcolor="green"
-                )
-            )
-            mechanic(page)  # Перенаправление после успешного входа
-            return
-
-        # Отправка данных для авторизации через API
+        # Авторизация только через API: учётная запись admin создаётся сервером при первом запуске
         try:
             response = requests.post(f"{API_URL}/login", data={
                 "username": user_login.current.value,
@@ -103,28 +91,16 @@ def login(page: ft.Page):
     def pick_file_result(e: ft.FilePickerResultEvent):
         if e.files:
             selected_file = e.files[0].path
-            # Указываем путь к папке C:\serverShiDari
-            save_dir = r"C:\serverShiDari"
-            # Проверяем, существует ли папка, и создаем ее, если нет
-            if not os.path.exists(save_dir):
-                os.makedirs(save_dir)
-            # Формируем путь к файлу JSON
-            config_path = os.path.join(save_dir, "db.json")
-            # Сохраняем путь к файлу в JSON
+            os.makedirs(DATA_DIR, exist_ok=True)
+            # Сервер читает db.json при старте (backend/server.py: resolve_db_path)
+            config_path = os.path.join(DATA_DIR, "db.json")
             with open(config_path, "w") as f:
                 json.dump({"db_file_path": selected_file}, f)
             # Обновляем текстовое поле с текущим выбранным файлом
             current_db_file.current.value = selected_file
             page.open(
                 ft.SnackBar(
-                    content=ft.Text(f"Выбран файл: {selected_file}. Перезапуск сервера..."),
-                    bgcolor="green"
-                )
-            )
-            page.update()
-            page.open(
-                ft.SnackBar(
-                    content=ft.Text("Сервер перезапущен."),
+                    content=ft.Text(f"Выбран файл: {selected_file}. Перезапустите программу, чтобы сервер переключился на него."),
                     bgcolor="green"
                 )
             )
@@ -141,8 +117,7 @@ def login(page: ft.Page):
 
     # Проверяем, существует ли JSON-файл и содержит ли он путь к файлу базы данных
     db_file_path = "Файл не выбран"
-    save_dir = r"C:\serverShiDari"
-    config_path = os.path.join(save_dir, "db.json")
+    config_path = os.path.join(DATA_DIR, "db.json")
     if os.path.exists(config_path):
         try:
             with open(config_path, "r") as f:
@@ -172,6 +147,12 @@ def login(page: ft.Page):
                     ft.TextField(label="Пароль", width=250, password=True, on_change=validate, on_submit=ent_click_2,
                                  ref=user_pass),
                     btn_login_control,  # Используем созданную кнопку
+                    # Подсказка для первого входа, пока администратор не сменил пароль и не удалил файл
+                    ft.Text(
+                        f"Первый запуск: пароль пользователя admin — в файле {ADMIN_PASSWORD_FILE}",
+                        size=12,
+                        visible=os.path.exists(ADMIN_PASSWORD_FILE),
+                    ),
                 ],
                 alignment=ft.MainAxisAlignment.CENTER,
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -245,7 +226,6 @@ async def run_server():
     port = parsed_url.port
     config = uvicorn.Config(app, host=host, port=port)
     server = uvicorn.Server(config)
-    init_db()
     await server.serve()
 
 def main(page: ft.Page):
@@ -253,6 +233,9 @@ def main(page: ft.Page):
     login(page)
 
 if __name__ == '__main__':
+    # Схема БД и учётная запись admin готовы до того, как откроется окно входа
+    init_db()
+
     # Запуск сервера в отдельном потоке
     import threading
     server_thread = threading.Thread(target=asyncio.run, args=(run_server(),))

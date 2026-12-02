@@ -1,10 +1,11 @@
 import flet as ft
 import os
 import json
+from plugins.network import DATA_DIR
 
 def apply_themes(page: ft.Page):
     # Загружаем тему из файла
-    theme_settings_path = r"C:\serverShiDari\theme_settings.json"
+    theme_settings_path = os.path.join(DATA_DIR, "theme_settings.json")
     if os.path.exists(theme_settings_path):
         try:
             with open(theme_settings_path, "r") as f:
